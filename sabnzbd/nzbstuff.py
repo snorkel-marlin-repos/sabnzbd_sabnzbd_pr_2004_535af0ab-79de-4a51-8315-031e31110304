@@ -62,7 +62,7 @@ from sabnzbd.misc import (
 )
 from sabnzbd.filesystem import (
     sanitize_foldername,
-    get_unique_path,
+    get_unique_dir,
     get_admin_path,
     remove_all,
     sanitize_filename,
@@ -74,11 +74,11 @@ from sabnzbd.filesystem import (
     get_unique_filename,
     renamer,
     remove_file,
-    get_filepath,
     make_script_path,
     globber,
     is_valid_script,
     has_unwanted_extension,
+    create_all_dirs,
 )
 from sabnzbd.decorators import synchronized
 import sabnzbd.config as config
@@ -448,7 +448,7 @@ class NzbFile(TryList):
         if not self.filepath:
             self.nzo.verify_nzf_filename(self)
             filename = sanitize_filename(self.filename)
-            self.filepath = get_filepath(long_path(cfg.download_dir.get_path()), self.nzo, filename)
+            self.filepath = get_unique_filename(os.path.join(self.nzo.download_path, filename))
             self.filename = get_filename(self.filepath)
         return self.filepath
 
@@ -520,7 +520,6 @@ NzbObjectSaver = (
     "filename",
     "work_name",
     "final_name",
-    "created",
     "bytes",
     "bytes_downloaded",
     "bytes_tried",
@@ -657,7 +656,6 @@ class NzbObject(TryList):
         # Bookkeeping values
         self.meta = {}
         self.servercount: Dict[str, int] = {}  # Dict to keep bytes per server
-        self.created = False  # dirprefixes + work_name created
         self.direct_unpacker: Optional[sabnzbd.directunpacker.DirectUnpacker] = None  # The DirectUnpacker instance
         self.bytes: int = 0  # Original bytesize
         self.bytes_par2: int = 0  # Bytes available for repair
@@ -747,15 +745,14 @@ class NzbObject(TryList):
         else:
             # Determine "incomplete" folder
             work_dir = os.path.join(cfg.download_dir.get_path(), self.work_name)
-            work_dir = get_unique_path(work_dir, create_dir=True)
+            work_dir = get_unique_dir(work_dir, create_dir=True)
             set_permissions(work_dir)
 
         # Always create the admin-directory, just to be sure
         admin_dir = os.path.join(work_dir, JOB_ADMIN)
         if not os.path.exists(admin_dir):
-            os.mkdir(admin_dir)
+            create_all_dirs(admin_dir)
         _, self.work_name = os.path.split(work_dir)
-        self.created = True
 
         # When doing a retry or repair, remove old cache-files
         if reuse:
@@ -1112,7 +1109,7 @@ class NzbObject(TryList):
                     self.files.insert(0, new_nzf)
                     break
 
-    def get_extra_blocks(self, setname: str, needed_blocks: int) -> int:
+    def get_extra_blocks(self, setname, needed_blocks):
         """We want par2-files of all sets that are similar to this one
         So that we also can handle multi-sets with duplicate filenames
         Returns number of added blocks in case they are available
@@ -1129,7 +1126,7 @@ class NzbObject(TryList):
             if setname_search == setname or difflib.SequenceMatcher(None, setname, setname_search).ratio() > 0.85:
                 for nzf in self.extrapars[setname_search]:
                     # Don't count extrapars that are completed already
-                    if nzf.completed or nzf in self.finished_files:
+                    if nzf.completed:
                         continue
                     block_list.append(nzf)
                     avail_blocks += nzf.blocks
@@ -1150,7 +1147,7 @@ class NzbObject(TryList):
             return added_blocks
         else:
             # Not enough
-            return 0
+            return False
 
     @synchronized(NZO_LOCK)
     def remove_article(self, article: Article, success: bool):
@@ -1278,7 +1275,7 @@ class NzbObject(TryList):
         # Create an NZF for each remaining existing file
         try:
             for existing_filename in existing_files:
-                # Create NZF's using basic information
+                # Create NZO's using basic information
                 filepath = os.path.join(wdir, existing_filename)
                 logging.info("Existing file %s added to %s", existing_filename, self.final_name)
                 tup = os.stat(filepath)
